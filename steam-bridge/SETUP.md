@@ -11,8 +11,12 @@
 3. **Tool "Adressen auf Knopfdruck" oeffnen**, Steam-Konto anlegen, Schritt 3:
    - Einmal den **Bridge-Code** eintragen. Er steht beim Start im Fenster von
      bridge.py. Fester Code: `BRIDGE_TOKEN=meincode python bridge.py`.
-   - "Formular lokal vorausfuellen" -> Captcha im Bridge-Fenster loesen, Weiter.
-   - Nach der Bestaetigungsmail "Name/Passwort eintragen" -> bei Steam Fertig.
+   - **"Alles automatisch eintragen"** (ein Knopf): Die Bridge fuellt das
+     Formular aus. Du loest im Bridge-Fenster das Captcha, klickst Weiter und
+     bestaetigst die Mail. Name und Passwort traegt die Bridge dann selbst ein,
+     sobald die Felder erscheinen. Fertig klickst du.
+   - "Name/Passwort erneut eintragen" ist der Notfallknopf, falls das
+     automatische Eintragen nicht greift.
 
    Die Knoepfe oeffnen jeweils einen Tab auf `127.0.0.1:5055/go`. Die
    Artifact-Seite darf die Bridge nicht direkt aufrufen (Content-Security-Policy),
@@ -30,7 +34,7 @@
 ## Was der Filler macht
 - Oeffnet SICHTBARES Chromium
 - Fuellt E-Mail/Land/Geburtsdatum/Haekchen
-- Fuellt Name/Passwort auf 2. Seite (mit Paste-Trick)
+- Fuellt Name/Passwort auf 2. Seite von selbst, sobald die Felder erscheinen
 - **Klickt NIE auf Weiter/Fertig**
 - **Loest KEIN CAPTCHA**
 - Laeuft nur auf 127.0.0.1

@@ -19,6 +19,7 @@ from flask_cors import CORS
 from playwright.sync_api import sync_playwright
 from functools import wraps
 import hmac
+import json
 import os
 import secrets
 import threading
@@ -55,14 +56,58 @@ STEAM_JOIN = os.environ.get("BRIDGE_TARGET_URL",
                             "https://store.steampowered.com/join/")
 
 
-def ensure_page(url: str = STEAM_JOIN):
+# Laeuft im Steam-Fenster bei jedem Seitenaufbau. Wartet, bis die Felder fuer
+# Account-Name und Passwort sichtbar sind (bei Steam erst nach der Mail-
+# Bestaetigung, in derselben Seite), und traegt sie dann EINMAL ein.
+# Klickt nichts an. "Fertig" bleibt beim Menschen.
+AUTO_CREDS_JS = """
+(() => {
+  const C = %s;
+  if (location.origin !== C.origin) return;
+  const setVal = (el, v) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
+    for (const t of ['input', 'change', 'keyup', 'blur'])
+      el.dispatchEvent(new Event(t, {bubbles: true}));
+  };
+  const find = (sels) => sels.map((s) => document.querySelector(s))
+                             .find((el) => el && el.offsetParent !== null);
+  const iv = setInterval(() => {
+    const u = find(["input[name='accountname']", "input[name='username']", "#account_name", "#accountname"]);
+    const p1 = find(["input[name='password']", "#password"]);
+    const p2 = find(["input[name='reenter_password']", "#reenter_password"]);
+    if (!u || !p1) return;
+    clearInterval(iv);
+    if (!u.value) setVal(u, C.user);
+    if (!p1.value) setVal(p1, C.pass);
+    if (p2 && !p2.value) setVal(p2, C.pass);
+  }, 700);
+})();
+"""
+
+
+def _origin(url: str) -> str:
+    from urllib.parse import urlsplit
+    u = urlsplit(url)
+    return f"{u.scheme}://{u.netloc}"
+
+
+def ensure_page(url: str = STEAM_JOIN, creds=None):
+    """Gibt das offene Fenster zurueck. Mit creds: frisches Fenster, das Name
+    und Passwort selbst eintraegt, sobald die zweite Seite erscheint."""
     global _browser, _page, _pw
-    if _page and not _page.is_closed():
+    if _page and not _page.is_closed() and not creds:
         return _page
     if not _pw:
         _pw = sync_playwright().start()
-    _browser = _pw.chromium.launch(headless=False)
-    _page = _browser.new_page()
+    if not _browser or not _browser.is_connected():
+        _browser = _pw.chromium.launch(headless=False)
+    if _page and not _page.is_closed():
+        _page.context.close()  # altes Skript mit alten Daten verwerfen
+    ctx = _browser.new_context()
+    if creds:
+        ctx.add_init_script(AUTO_CREDS_JS % json.dumps(
+            {"origin": _origin(url), "user": creds["user"], "pass": creds["pass"]}))
+    _page = ctx.new_page()
     _page.goto(url)
     return _page
 
@@ -89,8 +134,10 @@ async function run() {
   const q = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, '', location.pathname);  // Daten aus dem Verlauf nehmen
   const act = q.get('a'), tok = q.get('t') || '';
-  const body = act === 'creds' ? {user: q.get('user'), pass: q.get('pass')} : {email: q.get('email')};
-  const url = act === 'creds' ? '/fill_credentials' : act === 'fill' ? '/fill' : '';
+  const body = act === 'creds' ? {user: q.get('user'), pass: q.get('pass')}
+             : act === 'all' ? {email: q.get('email'), user: q.get('user'), pass: q.get('pass')}
+             : {email: q.get('email')};
+  const url = act === 'creds' ? '/fill_credentials' : (act === 'fill' || act === 'all') ? '/fill' : '';
   if (!url) { m.textContent = 'Unbekannte Aktion.'; m.className = 'err'; return; }
   try {
     const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Bridge-Token': tok}, body: JSON.stringify(body)});
@@ -132,12 +179,15 @@ def fill():
     day = str(data.get("day") or "1")
     month = str(data.get("month") or "1")
     year = str(data.get("year") or "1990")
+    user = (data.get("user") or "").strip()
+    pw = data.get("pass") or ""
     if not email:
         return jsonify(error="email fehlt"), 400
+    creds = {"user": user, "pass": pw} if user and pw else None
 
     with _lock:
         try:
-            page = ensure_page(STEAM_JOIN)
+            page = ensure_page(STEAM_JOIN, creds)
             page.bring_to_front()
             page.wait_for_selector("#email", timeout=15000)
             page.fill("#email", email)
@@ -158,6 +208,13 @@ def fill():
             except Exception:
                 pass
             _session["email"] = email
+            if creds:
+                _session["user"], _session["pass"] = user, pw
+                return jsonify(ok=True, auto=True,
+                               msg="Formular gefuellt. Jetzt im Bridge-Fenster CAPTCHA "
+                                   "loesen und 'Weiter' klicken, dann die Mail bestaetigen. "
+                                   "Name und Passwort traegt die Bridge danach selbst ein. "
+                                   "'Fertig' klickst du.")
             return jsonify(ok=True,
                            msg="Formular gefuellt. Bitte CAPTCHA im Browser loesen "
                                "und 'Weiter' klicken. Danach 'Name/Passwort eintragen'.")
