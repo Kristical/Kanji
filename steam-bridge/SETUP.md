@@ -8,8 +8,16 @@
    - http://localhost:8000/register  -> Test-Formular
    - http://127.0.0.1:5055/health    -> {"ok":true}
 
-3. **HTML-Tool oeffnen** ("Adressen auf Knopfdruck.html")
-   und die zwei neuen Buttons im Steam-View nutzen.
+3. **Tool "Adressen auf Knopfdruck" oeffnen**, Steam-Konto anlegen, Schritt 3:
+   - Einmal den **Bridge-Code** eintragen. Er steht beim Start im Fenster von
+     bridge.py. Fester Code: `BRIDGE_TOKEN=meincode python bridge.py`.
+   - "Formular lokal vorausfuellen" -> Captcha im Bridge-Fenster loesen, Weiter.
+   - Nach der Bestaetigungsmail "Name/Passwort eintragen" -> bei Steam Fertig.
+
+   Die Knoepfe oeffnen jeweils einen Tab auf `127.0.0.1:5055/go`. Die
+   Artifact-Seite darf die Bridge nicht direkt aufrufen (Content-Security-Policy),
+   ein normaler Link geht aber. Die Daten stehen hinter `#` und werden nie
+   uebers Netz geschickt; die Seite loescht sie danach aus dem Verlauf.
 
 ## Windows
     python -m venv .venv
@@ -26,6 +34,7 @@
 - **Klickt NIE auf Weiter/Fertig**
 - **Loest KEIN CAPTCHA**
 - Laeuft nur auf 127.0.0.1
+- Jeder Aufruf braucht den Bridge-Code, sonst koennte jede Webseite die Bridge steuern
 
 ## Legal testen
 Bridge gegen den Testserver statt gegen Steam starten:

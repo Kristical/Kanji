@@ -5,11 +5,22 @@ stoppt vor CAPTCHA und vor 'Fertig'. Mensch bleibt im Loop.
 
 Start:  python bridge.py
 Health: http://127.0.0.1:5055/health
+
+Die Artifact-Seite auf claude.ai darf 127.0.0.1 nicht per fetch erreichen
+(Content-Security-Policy). Sie oeffnet stattdessen Links auf /go#... in einem
+neuen Tab; diese Seite (gleicher Ursprung wie die Bridge) ruft dann /fill bzw.
+/fill_credentials auf. Alles hinter '#' geht nie ueber das Netz.
+
+Jeder Aufruf braucht den Bridge-Code (Header X-Bridge-Token), den die Bridge
+beim Start anzeigt. So kann keine fremde Webseite die Bridge fernsteuern.
 """
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from playwright.sync_api import sync_playwright
+from functools import wraps
+import hmac
 import os
+import secrets
 import threading
 
 app = Flask(__name__)
@@ -24,6 +35,20 @@ _pw = None
 _browser = None
 _page = None
 _session = {"email": "", "user": "", "pass": ""}
+
+# Fester Code per Umgebungsvariable, sonst bei jedem Start ein neuer.
+TOKEN = os.environ.get("BRIDGE_TOKEN") or secrets.token_hex(4)
+
+
+def need_token(fn):
+    @wraps(fn)
+    def wrapper(*a, **kw):
+        got = request.headers.get("X-Bridge-Token", "")
+        if not hmac.compare_digest(got.encode(), TOKEN.encode()):
+            return jsonify(error="Bridge-Code fehlt oder ist falsch. "
+                                 "Den Code zeigt das Bridge-Fenster beim Start."), 403
+        return fn(*a, **kw)
+    return wrapper
 
 # Zum Testen: BRIDGE_TARGET_URL=http://localhost:8000/register python bridge.py
 STEAM_JOIN = os.environ.get("BRIDGE_TARGET_URL",
@@ -50,7 +75,44 @@ def health():
                             for k, v in _session.items()})
 
 
+GO_PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Steam-Bridge</title>
+<style>body{font:17px/1.5 system-ui,sans-serif;max-width:34em;margin:12vh auto;padding:0 20px}
+#m.err{color:#c62828}#m.ok{color:#1b7f4b}</style></head><body>
+<h1>Steam-Bridge</h1><p id="m">Arbeite &hellip;</p>
+<script>
+async function run() {
+  const m = document.getElementById('m');
+  if (location.hash.length < 2) return;
+  m.textContent = 'Arbeite \u2026'; m.className = '';
+  const q = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, '', location.pathname);  // Daten aus dem Verlauf nehmen
+  const act = q.get('a'), tok = q.get('t') || '';
+  const body = act === 'creds' ? {user: q.get('user'), pass: q.get('pass')} : {email: q.get('email')};
+  const url = act === 'creds' ? '/fill_credentials' : act === 'fill' ? '/fill' : '';
+  if (!url) { m.textContent = 'Unbekannte Aktion.'; m.className = 'err'; return; }
+  try {
+    const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Bridge-Token': tok}, body: JSON.stringify(body)});
+    const j = await r.json();
+    m.textContent = (j.msg || j.error || 'Unbekannte Antwort.') + (j.ok ? ' Diesen Tab kannst du schliessen.' : '');
+    m.className = j.ok ? 'ok' : 'err';
+  } catch (e) { m.textContent = 'Bridge nicht erreichbar: ' + e; m.className = 'err'; }
+}
+run();
+window.addEventListener('hashchange', run);  // zweiter Klick im selben Tab
+</script></body></html>"""
+
+
+@app.get("/go")
+def go():
+    resp = app.response_class(GO_PAGE, mimetype="text/html")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @app.post("/open")
+@need_token
 def open_page():
     with _lock:
         try:
@@ -62,6 +124,7 @@ def open_page():
 
 
 @app.post("/fill")
+@need_token
 def fill():
     data = request.get_json(force=True, silent=True) or {}
     email = (data.get("email") or "").strip()
@@ -103,6 +166,7 @@ def fill():
 
 
 @app.post("/fill_credentials")
+@need_token
 def fill_credentials():
     data = request.get_json(force=True, silent=True) or {}
     user = (data.get("user") or "").strip()
@@ -150,6 +214,7 @@ def fill_credentials():
 
 
 @app.post("/close")
+@need_token
 def close():
     global _browser, _page, _pw
     with _lock:
@@ -171,7 +236,10 @@ if __name__ == "__main__":
     print("=" * 60)
     print(" bridge.py laeuft auf http://127.0.0.1:5055")
     print(f" Ziel:   {STEAM_JOIN}")
+    print(f" Bridge-Code (einmal im Tool eintragen): {TOKEN}")
     print(" Health: http://127.0.0.1:5055/health")
     print(" Beenden: Strg+C")
     print("=" * 60)
-    app.run(host="127.0.0.1", port=5055, debug=False)
+    # threaded=False: Playwrights sync-API funktioniert nur in dem Thread,
+    # der sie gestartet hat. Mit Threads scheitert jeder zweite Aufruf.
+    app.run(host="127.0.0.1", port=5055, debug=False, threaded=False)
